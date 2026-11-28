@@ -1,0 +1,38 @@
+# Local stack: Postgres, API, two workers, Jaeger for traces. Sandbox mode: no GitHub or Plane credentials needed.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: importer, POSTGRES_PASSWORD: importer, POSTGRES_DB: importer }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U importer"], interval: 3s, retries: 20 }
+    volumes: [pgdata:/var/lib/postgresql/data]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    ports: ["16686:16686", "4318:4318"]
+
+  api:
+    build: .
+    environment: &env
+      DATABASE_URL: postgres://importer:importer@postgres:5432/importer
+      GITHUB_MODE: ${GITHUB_MODE:-sandbox}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      PLANE_MODE: sandbox
+      SANDBOX_FAULT_RATE: ${SANDBOX_FAULT_RATE:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      LOG_LEVEL: info
+      ROLE: api
+    ports: ["${API_PORT:-3000}:3000"]
+    stop_grace_period: 30s
+    depends_on: { postgres: { condition: service_healthy } }
+
+  worker:
+    build: .
+    environment:
+      <<: *env
+      ROLE: worker
+    deploy: { replicas: 2 }
+    stop_grace_period: 30s
+    depends_on: { postgres: { condition: service_healthy } }
+
+volumes:
+  pgdata:

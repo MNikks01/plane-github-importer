@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub to Plane importer</title>
+<style>
+  :root { --fg: #1d2330; --muted: #4d5566; --line: #d9dee7; --bg: #f7f8fa; --accent: #2852c9; --ok: #1f7a45; --bad: #b42318; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 24px 0 8px; }
+  p.sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; min-width: 140px; }
+  button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #eef2ff; font-size: 12px; }
+  .completed { background: #e7f6ec; color: var(--ok); } .failed { background: #fdecea; color: var(--bad); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 12px; }
+  .stat { border: 1px solid var(--line); border-radius: 6px; padding: 8px; } .stat b { display: block; font-size: 18px; }
+  #msg { color: var(--bad); min-height: 20px; }
+  @media (max-width: 640px) { input, select { min-width: 0; width: 100%; } label { flex: 1 1 100%; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>GitHub to Plane importer</h1>
+  <p class="sub">Imports issues, comments, labels, state and links. Re-runs never duplicate. Sandbox mode needs no credentials.</p>
+  <div class="card">
+    <div class="row">
+      <label>GitHub repo<input id="repo" value="acme/widgets"></label>
+      <label>Plane workspace<input id="ws" value="acme"></label>
+      <label>Plane project<input id="proj" value="proj-1"></label>
+      <label>Existing items<select id="onExisting"><option value="skip">skip</option><option value="update">update from GitHub</option></select></label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="seed" class="ghost">Seed sandbox</button>
+      <button id="dry" class="ghost">Dry run</button>
+      <button id="run">Import</button>
+      <button id="mutate" class="ghost">Simulate GitHub activity</button>
+    </div>
+    <div id="msg"></div>
+  </div>
+
+  <h2>Current import</h2>
+  <div class="card" id="current">No import yet.</div>
+
+  <h2>Plane project (sandbox view)</h2>
+  <div class="card"><table><thead><tr><th>#</th><th>Title</th><th>State</th><th>Labels</th><th>Comments</th><th>Link</th></tr></thead><tbody id="items"></tbody></table></div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  let current = null;
+  let timer = null;
+  async function api(path, body) {
+    const res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json', 'x-actor': 'demo-ui' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || res.status);
+    return data;
+  }
+  const target = () => ({ repo: $('repo').value, workspaceSlug: $('ws').value, projectId: $('proj').value });
+  async function guard(fn) { $('msg').textContent = ''; try { await fn(); } catch (e) { $('msg').textContent = e.message; } }
+  function renderImport(r) {
+    const counts = Object.entries(r.counts || {}).map(([k, v]) => `<div class="stat"><b>${v}</b>${esc(k)}</div>`).join('');
+    const skipped = Object.entries(r.skipped || {}).map(([k, v]) => `<div class="stat"><b>${v}</b>skipped: ${esc(k)}</div>`).join('');
+    $('current').innerHTML = `<div><span class="pill ${esc(r.status)}">${esc(r.status)}</span> ${r.dry_run ? '<span class="pill">dry run</span>' : ''}
+      phase <b>${esc(r.phase)}</b>, page ${esc(r.page)} &middot; ${esc(r.repo)} &rarr; ${esc(r.workspace_slug)}/${esc(r.project_id)}</div>
+      ${r.error ? `<p style="color:var(--bad)">${esc(r.error)}</p>` : ''}
+      <div class="stats">${counts}${skipped}<div class="stat"><b>${r.failures}</b>failed items</div><div class="stat"><b>${(r.unmapped_users || []).length}</b>unmapped GitHub users</div></div>`;
+  }
+  async function poll() {
+    if (!current) return;
+    const r = await api(`/v1/imports/${current}`);
+    renderImport(r);
+    await loadItems();
+    if (['completed', 'failed', 'cancelled'].includes(r.status)) { clearInterval(timer); timer = null; }
+  }
+  async function loadItems() {
+    const { items } = await api(`/v1/sandbox/projects/${encodeURIComponent($('proj').value)}/work-items`).catch(() => ({ items: [] }));
+    $('items').innerHTML = items.slice(0, 200).map((w) => `<tr><td>${esc(w.sequence_id)}</td><td>${esc(w.name)}</td><td>${esc(w.state)}</td>
+      <td>${esc((w.labels || []).join(', '))}</td><td>${esc(w.comments)}</td><td>${w.link ? `<a href="${esc(w.link)}" rel="noreferrer">GitHub</a>` : ''}</td></tr>`).join('');
+  }
+  async function start(dryRun) {
+    const r = await api('/v1/imports', { ...target(), dryRun, options: { onExisting: $('onExisting').value } });
+    current = r.id;
+    renderImport(r);
+    if (timer) clearInterval(timer);
+    timer = setInterval(() => poll().catch((e) => { $('msg').textContent = e.message; }), 700);
+  }
+  $('seed').onclick = () => guard(async () => { const r = await api('/v1/sandbox/seed', target()); $('msg').textContent = ''; $('current').textContent = `Seeded ${r.created.issues} issues, ${r.created.pullRequests} pull requests, ${r.created.comments} comments.`; await loadItems(); });
+  $('dry').onclick = () => guard(() => start(true));
+  $('run').onclick = () => guard(() => start(false));
+  $('mutate').onclick = () => guard(async () => { const r = await api('/v1/sandbox/mutate', { repo: $('repo').value }); $('current').textContent = `Edited #${r.editedIssue}, added a comment to it, opened #${r.newIssue}. Run the import again.`; });
+  loadItems();
+</script>
+</body>
+</html>

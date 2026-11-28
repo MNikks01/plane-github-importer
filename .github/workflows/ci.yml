@@ -1,0 +1,67 @@
+name: ci
+permissions: { contents: read }
+on:
+  push: { branches: [main] }
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { node: [22, 24] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.node }}", cache: npm }
+      - run: npm ci
+      - name: Dependency audit (fail on high/critical)
+        run: npm audit --audit-level=high
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Chaos run (20% injected API failures, worker stopped mid-import)
+        run: npm run chaos -- 300 3 0.2
+
+  e2e-postgres:
+    runs-on: ubuntu-latest
+    needs: test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: importer, POSTGRES_PASSWORD: importer, POSTGRES_DB: importer }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U importer" --health-interval 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://importer:importer@localhost:5432/importer
+      PORT: "3000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - name: Start service against real Postgres
+        run: node dist/src/main.js > service.log 2>&1 &
+      - run: scripts/smoke.sh
+      - if: failure()
+        run: cat service.log
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with: { context: ., push: false, load: true, tags: "plane-github-importer:ci", cache-from: type=gha, cache-to: "type=gha,mode=max" }
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@0.28.0
+        with: { image-ref: "plane-github-importer:ci", severity: "HIGH,CRITICAL", exit-code: "1", ignore-unfixed: true }
+
+  codeql:
+    runs-on: ubuntu-latest
+    permissions: { security-events: write, contents: read }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with: { languages: javascript-typescript }
+      - uses: github/codeql-action/analyze@v3

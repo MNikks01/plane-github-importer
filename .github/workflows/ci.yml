@@ -54,7 +54,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with: { context: ., push: false, load: true, tags: "plane-github-importer:ci", cache-from: type=gha, cache-to: "type=gha,mode=max" }
       - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with: { image-ref: "plane-github-importer:ci", severity: "HIGH,CRITICAL", exit-code: "1", ignore-unfixed: true }
 
   codeql:

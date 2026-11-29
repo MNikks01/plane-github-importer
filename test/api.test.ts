@@ -53,7 +53,8 @@ describe('API', () => {
   it('rate limits per caller and sets security headers and CSP', async () => {
     const { a } = await app({ RATE_LIMIT_PER_MINUTE: 3 });
     const codes = [];
-    for (let i = 0; i < 4; i++) codes.push((await a.inject({ url: '/v1/imports' })).statusCode);
+    // A different (fake) Authorization header on each call must not open a fresh bucket.
+    for (let i = 0; i < 4; i++) codes.push((await a.inject({ url: '/v1/imports', headers: { authorization: `Bearer fake-${i}` } })).statusCode);
     expect(codes).toEqual([200, 200, 200, 429]);
     const home = await a.inject({ url: '/' });
     expect(home.headers['content-security-policy']).toMatch(/script-src 'sha256-[^']+'/);
